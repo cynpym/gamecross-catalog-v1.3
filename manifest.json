@@ -1,0 +1,55 @@
+{
+  "manifest_version": 3,
+  "name": "GameCross Catalog (Steam, Glitchwave, HLTB, CloudBase)",
+  "version": "1.3.0",
+  "description": "Агрегатор цен Steam (мин. за 2 года), GeForce Now, времени прохождения (HLTB + резерв), оценок Glitchwave, Backloggd и каталог игр.",
+  "permissions": [
+    "storage",
+    "declarativeNetRequestWithHostAccess"
+  ],
+  "host_permissions": [
+    "*://store.steampowered.com/*",
+    "*://api.isthereanydeal.com/*",
+    "*://www.cheapshark.com/*",
+    "*://cloudbase.gg/*",
+    "*://*.cloudbase.gg/*",
+    "*://www.pcgamingwiki.com/*",
+    "*://pcgamingwiki.com/*",
+    "*://steamspy.com/*",
+    "*://*.howlongtobeat.com/*",
+    "*://howlongtobeat.com/*",
+    "*://*.glitchwave.com/*",
+    "*://glitchwave.com/*",
+    "*://*.backloggd.com/*",
+    "*://backloggd.com/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "*://store.steampowered.com/*",
+        "*://glitchwave.com/*",
+        "*://*.glitchwave.com/*",
+        "*://backloggd.com/*",
+        "*://*.backloggd.com/*",
+        "*://howlongtobeat.com/*",
+        "*://*.howlongtobeat.com/*",
+        "*://cloudbase.gg/g/*",
+        "*://*.cloudbase.gg/g/*"
+      ],
+      "css": [
+        "widget.css"
+      ],
+      "js": [
+        "content.js"
+      ],
+      "run_at": "document_idle"
+    }
+  ],
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "Открыть каталог видеоигр"
+  }
+}
