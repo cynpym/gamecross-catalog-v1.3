@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "GameCross Catalog (Steam, Glitchwave, HLTB, CloudBase)",
-  "version": "1.3.0",
-  "description": "Агрегатор цен Steam (мин. за 2 года), GeForce Now, времени прохождения (HLTB + резерв), оценок Glitchwave, Backloggd и каталог игр.",
+  "version": "1.4.0",
+  "description": "Агрегатор цен Steam (мин. за 2 года), GeForce Now, времени прохождения (HLTB + резерв), оценок и чартов Glitchwave, Backloggd и каталог игр.",
   "permissions": [
     "storage",
     "declarativeNetRequestWithHostAccess"

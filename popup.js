@@ -1,4 +1,4 @@
-// GameCross Catalog — popup.js (v1.2.2)
+// GameCross Catalog — popup.js (v1.4.0)
 const STATUS_LABELS = {
   backlog: '📋 В планах',
   playing: '🎮 Играю',
@@ -19,7 +19,6 @@ function hasVal(v) {
   return v !== null && v !== undefined && v !== '' && v !== '—' && v !== 'Нет данных';
 }
 
-// Неразрушающее слияние дублей и новых показателей внутри каталога
 function mergeCatalogItems(base, inc) {
   const out = {
     ...base,
@@ -50,7 +49,9 @@ function mergeCatalogItems(base, inc) {
   } else if (hasVal(incH.mainHours) && !baseExact) {
     out.hltb = { ...out.hltb, ...incH };
   }
-  if (hasVal(inc?.glitchwave?.score)) out.glitchwave = { ...out.glitchwave, ...inc.glitchwave };
+  for (const [k, v] of Object.entries(inc?.glitchwave || {})) {
+    if (hasVal(v) || typeof v === 'boolean') out.glitchwave[k] = v;
+  }
   if (hasVal(inc?.backloggd?.score)) out.backloggd = { ...out.backloggd, ...inc.backloggd };
 
   return out;
@@ -155,7 +156,7 @@ function renderCatalog() {
   const wrap = document.getElementById('table-wrap');
 
   if (entries.length === 0) {
-    wrap.innerHTML = '<div class="empty">Каталог пока пуст (или нет совпадений). Откройте любую игру в Steam, на Glitchwave или Backloggd и нажмите «Зафиксировать в каталог».</div>';
+    wrap.innerHTML = '<div class="empty">Каталог пока пуст (или нет совпадений). Откройте любую игру в Steam, на Glitchwave, Backloggd или HowLongToBeat и нажмите «Зафиксировать в каталог».</div>';
     return;
   }
 
@@ -164,7 +165,20 @@ function renderCatalog() {
       ? '<span class="gfn-yes">GFN ✓</span>'
       : '<span class="gfn-no">Нет</span>';
     const hltb = hasVal(item.hltb?.mainHours) ? `${item.hltb.mainHours} ч.` : '—';
-    const gw = hasVal(item.glitchwave?.score) ? `${item.glitchwave.score} (${item.glitchwave.count || '—'})` : '—';
+    const gwScore = hasVal(item.glitchwave?.score) ? `${item.glitchwave.score} (${item.glitchwave.count || '—'})` : '—';
+
+    const gwRanks = [];
+    if (hasVal(item.glitchwave?.overallRank)) {
+      const ovUrl = item.glitchwave?.overallChartUrl || 'https://glitchwave.com/charts/';
+      gwRanks.push(`<a href="${escapeHtml(ovUrl)}" target="_blank" style="color:#fde047;" title="Чарт за всё время">🏆 ${escapeHtml(item.glitchwave.overallRank)}</a>`);
+    }
+    if (hasVal(item.glitchwave?.yearRank)) {
+      const yrLbl = item.glitchwave?.rankYear ? `${item.glitchwave.rankYear}: ${item.glitchwave.yearRank}` : `Год: ${item.glitchwave.yearRank}`;
+      const yrUrl = item.glitchwave?.yearChartUrl || item.glitchwave?.url || '#';
+      gwRanks.push(`<a href="${escapeHtml(yrUrl)}" target="_blank" style="color:#93c5fd;" title="Чарт за год выпуска">${escapeHtml(yrLbl)}</a>`);
+    }
+    const gwRanksHtml = gwRanks.length ? `<div style="margin-top:2px; font-size:10.5px;">${gwRanks.join(' · ')}</div>` : '';
+
     const bg = hasVal(item.backloggd?.score) ? `${item.backloggd.score} (${item.backloggd.count || '—'})` : '—';
     const stRev = hasVal(item.steam?.positivePercent) ? `${item.steam.positivePercent}%` : '—';
 
@@ -188,7 +202,7 @@ function renderCatalog() {
         </td>
         <td><a href="${escapeHtml(item.cloudbase?.url || '#')}" target="_blank">${gfnHtml}</a></td>
         <td>${escapeHtml(hltb)}</td>
-        <td>${escapeHtml(gw)}</td>
+        <td>${escapeHtml(gwScore)}${gwRanksHtml}</td>
         <td>${escapeHtml(bg)}</td>
         <td>${escapeHtml(stRev)}</td>
         <td style="white-space:nowrap;">
@@ -207,7 +221,7 @@ function renderCatalog() {
           <th>Steam / Мин. 2г</th>
           <th>Облако</th>
           <th>Время</th>
-          <th>Glitchwave</th>
+          <th>Glitchwave / Чарт</th>
           <th>Backloggd</th>
           <th>Steam %</th>
           <th></th>
@@ -293,26 +307,34 @@ document.addEventListener('DOMContentLoaded', () => {
   document.getElementById('export-csv-btn').addEventListener('click', () => {
     const headers = [
       'Title', 'Status', 'SteamPrice', 'Steam2YearLow', 'GeForceNow',
-      'OtherClouds', 'Playtime_Hours', 'Playtime_Source', 'Glitchwave_Score', 'Glitchwave_Ratings',
+      'OtherClouds', 'Playtime_Hours', 'Playtime_Source',
+      'Glitchwave_Score', 'Glitchwave_Ratings', 'Glitchwave_AllTime_Rank', 'Glitchwave_Year_Rank',
       'Backloggd_Score', 'Backloggd_Ratings', 'Steam_Positive_Pct', 'Steam_Reviews', 'Note'
     ];
-    const rows = Object.values(catalogMap).map((i) => [
-      i.title,
-      i.userStatus,
-      i.steam?.currentPrice || '',
-      i.steam?.twoYearLow || '',
-      i.cloudbase?.gfnAvailable ? 'Yes' : 'No',
-      (i.cloudbase?.services || []).join('; '),
-      i.hltb?.mainHours || '',
-      i.hltb?.source || (i.hltb?.isApproximate ? 'Approx' : 'HLTB'),
-      i.glitchwave?.score || '',
-      i.glitchwave?.count || '',
-      i.backloggd?.score || '',
-      i.backloggd?.count || '',
-      i.steam?.positivePercent ?? '',
-      i.steam?.totalReviews ?? '',
-      i.userNote || ''
-    ].map((v) => `"${String(v).replace(/"/g, '""')}"`).join(','));
+    const rows = Object.values(catalogMap).map((i) => {
+      const yrRankExport = i.glitchwave?.yearRank
+        ? (i.glitchwave.rankYear ? `${i.glitchwave.yearRank} (${i.glitchwave.rankYear})` : i.glitchwave.yearRank)
+        : '';
+      return [
+        i.title,
+        i.userStatus,
+        i.steam?.currentPrice || '',
+        i.steam?.twoYearLow || '',
+        i.cloudbase?.gfnAvailable ? 'Yes' : 'No',
+        (i.cloudbase?.services || []).join('; '),
+        i.hltb?.mainHours || '',
+        i.hltb?.source || (i.hltb?.isApproximate ? 'Approx' : 'HLTB'),
+        i.glitchwave?.score || '',
+        i.glitchwave?.count || '',
+        i.glitchwave?.overallRank || '',
+        yrRankExport,
+        i.backloggd?.score || '',
+        i.backloggd?.count || '',
+        i.steam?.positivePercent ?? '',
+        i.steam?.totalReviews ?? '',
+        i.userNote || ''
+      ].map((v) => `"${String(v).replace(/"/g, '""')}"`).join(',');
+    });
 
     downloadBlob('gamecross-catalog.csv', '\uFEFF' + [headers.join(','), ...rows].join('\n'), 'text/csv;charset=utf-8');
   });

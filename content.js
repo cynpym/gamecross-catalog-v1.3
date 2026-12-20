@@ -1,12 +1,13 @@
-// GameCross Catalog — content.js (v1.3.0)
+// GameCross Catalog — content.js (v1.4.0)
 (function () {
-  if (window.__gcxInitV130) return;
-  window.__gcxInitV130 = true;
+  if (window.__gcxInitV140) return;
+  window.__gcxInitV140 = true;
 
   const host = location.hostname.replace(/^www\./, '');
   let lastMountedSignature = null;
   let pollTimer = null;
   let lastSyncedHltbKey = '';
+  let lastSyncedGwChartSig = '';
 
   function isExtensionAlive() {
     try {
@@ -74,6 +75,13 @@
     return v !== null && v !== undefined && v !== '' && v !== '—' && v !== 'Нет данных';
   }
 
+  function normalizeRankToken(raw) {
+    if (!hasVal(raw)) return null;
+    const digits = String(raw).replace(/[^\d]/g, '');
+    const n = parseInt(digits, 10);
+    return (!Number.isNaN(n) && n > 0 && n <= 100000) ? `#${n}` : null;
+  }
+
   function formatHoursNum(h) {
     if (!h || h <= 0 || Number.isNaN(h)) return null;
     if (h >= 10) {
@@ -109,7 +117,6 @@
     return null;
   }
 
-  // Чтение точных часов из DOM карточки или страницы игры HowLongToBeat
   function extractHltbTimesFromContainer(rootEl) {
     if (!rootEl) return null;
     let mainH = null;
@@ -117,10 +124,10 @@
     let compH = null;
     let allStylesH = null;
 
-    // 1. Проверяем карточки статистики <li> (например <h4>Main Story</h4><h5>25½ Hours</h5>)
     const items = rootEl.querySelectorAll('li, [class*="GameStats"] > div, [class*="search_list_tidbit"]');
     if (items.length > 0) {
       for (const el of items) {
+        if (el.closest('#gcx-catalog-panel')) continue;
         const txt = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
         if (!txt) continue;
         if (/^(?:Main\s+Story|Single-Player|Solo)\b/i.test(txt) && !mainH) {
@@ -135,9 +142,9 @@
       }
     }
 
-    // 2. Проверяем строки детальных таблиц <tr> (например <td>Main Story</td><td>1.2K</td><td>25h 34m</td>)
     if (!mainH && !allStylesH && !extraH && !compH) {
       for (const tr of rootEl.querySelectorAll('tr')) {
+        if (tr.closest('#gcx-catalog-panel')) continue;
         const cells = [...tr.querySelectorAll('td, th')].map((c) => (c.innerText || '').trim());
         if (cells.length >= 3) {
           const label = cells[0];
@@ -150,7 +157,6 @@
       }
     }
 
-    // 3. Текстовый резерв по innerText контейнера
     const rawText = (rootEl.innerText || '').replace(/\s+/g, ' ');
     const tokRe = '([\\d.½¼¾]+\\s*(?:Hours?|Hrs?|Mins?|Minutes?)|\\d+h(?:\\s*\\d+m)?|\\d+m)';
     if (!mainH) mainH = parseHltbTimeToken(rawText.match(new RegExp(`(?:Main\\s+Story|Solo)\\s+${tokRe}`, 'i'))?.[1]);
@@ -171,12 +177,142 @@
     };
   }
 
+  // Чтение оценки, количества голосов и позиций в чартах (All-Time и за год выпуска) прямо из DOM Glitchwave
+  function scrapeLocalGlitchwaveDom() {
+    let overallRank = null;
+    let yearRank = null;
+    let rankYear = null;
+    let overallChartUrl = null;
+    let yearChartUrl = null;
+
+    // Собираем чистый текст страницы без шапки, футера и нашего собственного виджета
+    const cloneRoot = (document.querySelector('main, #content, .page_object_section') || document.body).cloneNode(true);
+    cloneRoot.querySelectorAll('#gcx-catalog-panel, #gcx-launcher-pill, header, nav, footer, script, style').forEach((n) => n.remove());
+
+    const scoreEl = cloneRoot.querySelector('.avg_rating, .rating_num, [itemprop="ratingValue"]');
+    const countEl = cloneRoot.querySelector('[itemprop="ratingCount"], .rating_count');
+    const cleanText = (cloneRoot.innerText || cloneRoot.textContent || '').replace(/\s+/g, ' ').trim();
+
+    const fs = cleanText.match(/([0-5]\.\d{2})\s*\/\s*5\.0/);
+    const fc = cleanText.match(/([\d,]+)\s*ratings?/i);
+    const score = scoreEl ? scoreEl.textContent.trim() : (fs ? fs[1] : null);
+    const count = countEl ? countEl.textContent.trim() : (fc ? fc[1] : null);
+
+    // 1. Проверяем все ссылки на /charts/ в карточке игры
+    const chartLinks = cloneRoot.querySelectorAll('a[href*="/charts/"]');
+    for (const a of chartLinks) {
+      const href = a.getAttribute('href') || '';
+      const fullUrl = a.href || (href.startsWith('http') ? href : `https://glitchwave.com${href.startsWith('/') ? href : '/' + href}`);
+      const inner = (a.textContent || '').replace(/\s+/g, ' ').trim();
+
+      // Исключаем жанровые/платформенные/теговые подчарты
+      if (/\/(?:g|p|d|ge|pl|de|t|l|s):/i.test(href)) continue;
+      if (/[?&](?:g|genres?|p|platforms?|d|descriptors?|tags?)=/i.test(href)) continue;
+      if (/\/charts\/(?:top\/game|game)\/(?:all-time|\d{4})\/(?!\d+\/?(?:#|$))[a-z]/i.test(href)) continue;
+
+      const prevNodeText = (a.previousSibling?.textContent || '').replace(/\s+/g, ' ');
+      const nextNodeText = (a.nextSibling?.textContent || '').replace(/\s+/g, ' ');
+
+      if (/^\s*(?:in|for|of)\s+(?!19[7-9]\d\b|20[0-3]\d\b|all[\s-]?time\b)[a-zA-Z]{2,}/i.test(nextNodeText)) continue;
+
+      const ymHref =
+        href.match(/\/charts\/(?:top\/game\/|game\/)?(19[7-9]\d|20[0-3]\d)(?:[/?#]|$)/i) ||
+        href.match(/[?&](?:y|year|release_year)=(19[7-9]\d|20[0-3]\d)\b/i);
+      const ymInner = inner.match(/\b(19[7-9]\d|20[0-3]\d)\b/);
+      const ymNext = nextNodeText.match(/^\s*(?:for|in|of)?\s*\(?(19[7-9]\d|20[0-3]\d)\)?\b(?!\s+(?:in|for)\s+[a-zA-Z])/i);
+      const yr = ymHref?.[1] || ymInner?.[1] || ymNext?.[1] || null;
+
+      const mHashIn = inner.match(/#\s*([\d,]+)/);
+      const mOrdIn = inner.match(/\b([\d,]+)(?:st|nd|rd|th)\b/i);
+      const mPlainIn = inner.match(/^#?\s*([\d,]+)$/);
+      const mPosHref = href.match(/#pos(\d+)\b/i);
+      const mPrev = prevNodeText.match(/(?:#\s*([\d,]+)|\b([\d,]+)(?:st|nd|rd|th))\s*(?:for|in|of)?\s*$/i);
+
+      let rankStr = null;
+      if (mHashIn) rankStr = normalizeRankToken(mHashIn[1]);
+      else if (mOrdIn) rankStr = normalizeRankToken(mOrdIn[1]);
+      else if (mPlainIn && mPlainIn[1].replace(/,/g, '') !== yr) rankStr = normalizeRankToken(mPlainIn[1]);
+      else if (mPosHref) rankStr = normalizeRankToken(mPosHref[1]);
+      else if (mPrev) rankStr = normalizeRankToken(mPrev[1] || mPrev[2]);
+
+      const isAllTime =
+        /\/all-time\b/i.test(href) ||
+        /\b(?:overall|all[\s-]?time)\b/i.test(`${inner} ${nextNodeText} ${prevNodeText.slice(-20)}`);
+
+      if (isAllTime && !yr) {
+        if (rankStr && !overallRank) {
+          overallRank = rankStr;
+          overallChartUrl = fullUrl;
+        }
+        continue;
+      }
+
+      if (yr && rankStr && !yearRank) {
+        yearRank = rankStr;
+        rankYear = yr;
+        yearChartUrl = fullUrl;
+        continue;
+      }
+
+      const parentRowText = (a.parentElement?.textContent || '').replace(/\s+/g, ' ');
+      if (!yr && rankStr && !overallRank && /\b(?:Ranked|Rank|Overall|All[\s-]?time)\b/i.test(parentRowText)) {
+        overallRank = rankStr;
+        overallChartUrl = fullUrl;
+      }
+    }
+
+    // 2. Текстовый резерв по строкам метаданных игры
+    if (!overallRank) {
+      const mOv =
+        cleanText.match(/(?:#\s*([\d,]+)|\b([\d,]+)(?:st|nd|rd|th))\s*(?:overall|(?:\bof\s+)?all[\s-]?time)\b/i) ||
+        cleanText.match(/\b(?:Overall|All[\s-]?time)\s*(?:rank(?:ing)?|chart)?\s*:?\s*#\s*([\d,]+)/i);
+      if (mOv) overallRank = normalizeRankToken(mOv[1] || mOv[2]);
+    }
+
+    if (!yearRank) {
+      const mYr1 = cleanText.match(/(?:#\s*([\d,]+)|\b([\d,]+)(?:st|nd|rd|th))\s*(?:(?:for|in|of)\s+|\()(19[7-9]\d|20[0-3]\d)\)?\b(?!\s+(?:in|for)\s+[a-zA-Z])/i);
+      const mYr2 = !mYr1 && cleanText.match(/#\s*([\d,]+)\s+(19[7-9]\d|20[0-3]\d)\b(?!\s+(?:in|for)\s+[a-zA-Z])/i);
+      const mYr3 = !mYr1 && !mYr2 && cleanText.match(/\b(19[7-9]\d|20[0-3]\d)\s*(?:chart|rank(?:ing)?)\s*:?\s*#\s*([\d,]+)/i);
+
+      if (mYr1) {
+        yearRank = normalizeRankToken(mYr1[1] || mYr1[2]);
+        rankYear = mYr1[3];
+      } else if (mYr2) {
+        yearRank = normalizeRankToken(mYr2[1]);
+        rankYear = mYr2[2];
+      } else if (mYr3) {
+        rankYear = mYr3[1];
+        yearRank = normalizeRankToken(mYr3[2]);
+      }
+    }
+
+    if (!rankYear) {
+      const headerYear =
+        document.title.match(/\((19[7-9]\d|20[0-3]\d)\)/) ||
+        cleanText.match(/\bReleased\s*:?\s*(?:[A-Za-z]+\s+\d{1,2},?\s+|\d{1,2}\s+[A-Za-z]+\s+)?(19[7-9]\d|20[0-3]\d)\b/i);
+      if (headerYear) rankYear = headerYear[1];
+    }
+
+    return {
+      status: 'ok',
+      score,
+      count,
+      overallRank,
+      yearRank,
+      rankYear,
+      overallChartUrl,
+      yearChartUrl,
+      ranksChecked: true,
+      url: location.href
+    };
+  }
+
   function cleanHoursInput(val) {
     if (!hasVal(val)) return null;
     return String(val).replace(/\s*(?:ч\.?|hrs?\.?|hours?)\s*$/i, '').trim() || null;
   }
 
-  // Неразрушающее слияние: новые показатели дополняют карточку без потери старых
+  // Неразрушающее слияние всех полей, включая позиции в чартах Glitchwave
   function mergeGameData(base, incoming) {
     const out = {
       title: hasVal(incoming?.title) && incoming.title !== 'Игра' ? incoming.title : (base?.title || 'Игра'),
@@ -195,6 +331,7 @@
     if (!out.steamAppId && out.steam.appId) out.steamAppId = out.steam.appId;
     if (!out.steam.appId && out.steamAppId) out.steam.appId = out.steamAppId;
     if (hasVal(incSt.resolvedTitle)) out.steam.resolvedTitle = incSt.resolvedTitle;
+    if (hasVal(incSt.releaseYear)) out.steam.releaseYear = incSt.releaseYear;
     if (hasVal(incSt.currentPrice)) out.steam.currentPrice = incSt.currentPrice;
     if (hasVal(incSt.twoYearLow)) {
       const baseIsItad = out.steam.twoYearLow && /Steam 2г/i.test(out.steam.twoYearLowSource || '');
@@ -235,8 +372,16 @@
     if (hasVal(incGw.score)) {
       out.glitchwave.status = 'ok';
       out.glitchwave.score = incGw.score;
-      if (hasVal(incGw.count)) out.glitchwave.count = incGw.count;
+    } else if (!hasVal(out.glitchwave.score) && incGw.status) {
+      out.glitchwave.status = incGw.status;
     }
+    if (hasVal(incGw.count)) out.glitchwave.count = incGw.count;
+    if (hasVal(incGw.overallRank)) out.glitchwave.overallRank = incGw.overallRank;
+    if (hasVal(incGw.yearRank)) out.glitchwave.yearRank = incGw.yearRank;
+    if (hasVal(incGw.rankYear)) out.glitchwave.rankYear = String(incGw.rankYear);
+    if (hasVal(incGw.overallChartUrl)) out.glitchwave.overallChartUrl = incGw.overallChartUrl;
+    if (hasVal(incGw.yearChartUrl)) out.glitchwave.yearChartUrl = incGw.yearChartUrl;
+    if (incGw.ranksChecked) out.glitchwave.ranksChecked = true;
     if (hasVal(incGw.url) && (!out.glitchwave.url || /\/game\//.test(incGw.url))) out.glitchwave.url = incGw.url;
 
     const incBg = incoming?.backloggd || {};
@@ -268,10 +413,10 @@
     return res;
   }
 
-  // Сохранение данных из DOM (под обоими слагами: полным и без суффикса издания Edition/GOTY)
-  function saveDomSyncDirect(rawTitle, siteKey, payload) {
-    const fullSlug = slugify(rawTitle);
-    const baseSlug = slugify(stripEditionSuffix(rawTitle));
+  // Неразрушающее сохранение данных из DOM (дополняет существующий domSync вместо его затирания)
+  function saveDomSyncDirect(rawTitle, siteKey, payload, explicitSlug = '') {
+    const fullSlug = explicitSlug || slugify(rawTitle);
+    const baseSlug = slugify(stripEditionSuffix(rawTitle)) || fullSlug;
     if (!fullSlug && !baseSlug) return;
 
     const syncKeys = [...new Set([fullSlug, baseSlug].filter(Boolean))].map((s) => `domSync_${s}`);
@@ -279,7 +424,13 @@
       const updates = {};
       for (const sk of syncKeys) {
         const existing = stored[sk] || {};
-        existing[siteKey] = { ...payload, updatedAt: Date.now() };
+        const prevSite = existing[siteKey] || {};
+        const mergedSite = { ...prevSite };
+        for (const [pk, pv] of Object.entries(payload || {})) {
+          if (hasVal(pv) || typeof pv === 'boolean') mergedSite[pk] = pv;
+        }
+        mergedSite.updatedAt = Date.now();
+        existing[siteKey] = mergedSite;
         updates[sk] = existing;
       }
 
@@ -295,7 +446,7 @@
     });
   }
 
-  // Автоподхват карточек прямо со страницы поиска HowLongToBeat (howlongtobeat.com/?q=...)
+  // Пассивный автоподхват карточек со страницы поиска HowLongToBeat (howlongtobeat.com/?q=...)
   function scanHltbSearchCardsIfOnSearch() {
     if (!host.endsWith('howlongtobeat.com')) return;
     if (/^\/game(?:\/|$)/.test(location.pathname)) return;
@@ -304,9 +455,6 @@
     if (!links.length) return;
 
     let syncedCount = 0;
-    let firstTitle = '';
-    let firstHours = '';
-
     for (const a of links) {
       const href = a.getAttribute('href') || '';
       const idMatch = href.match(/^\/game\/(\d+)/);
@@ -314,7 +462,6 @@
       const cardTitle = cleanGameTitle(a.textContent || '');
       if (!cardTitle || cardTitle.length < 2) continue;
 
-      // Поднимаемся к контейнеру карточки результата поиска
       let card = a.parentElement;
       for (let i = 0; i < 5 && card && card !== document.body; i++) {
         const txt = card.innerText || '';
@@ -328,18 +475,12 @@
         const sig = `${idMatch[1]}:${times.mainHours}`;
         const fullUrl = `https://howlongtobeat.com/game/${idMatch[1]}`;
         saveDomSyncDirect(cardTitle, 'hltb', { ...times, url: fullUrl });
-        if (!firstTitle) {
-          firstTitle = cardTitle;
-          firstHours = times.mainHours;
-          if (lastSyncedHltbKey !== sig) {
-            lastSyncedHltbKey = sig;
-            const pill = document.getElementById('gcx-launcher-pill');
-            if (pill) {
-              pill.textContent = `✅ HLTB: ${firstTitle} (${firstHours} ч.)`;
-              setTimeout(() => {
-                if (pill) pill.textContent = '🎮 GameCross';
-              }, 4500);
-            }
+        if (syncedCount === 0 && lastSyncedHltbKey !== sig) {
+          lastSyncedHltbKey = sig;
+          const pill = document.getElementById('gcx-launcher-pill');
+          if (pill) {
+            pill.textContent = `✅ HLTB: ${cardTitle} (${times.mainHours} ч.)`;
+            setTimeout(() => { if (pill) pill.textContent = '🎮 GameCross'; }, 4500);
           }
         }
         syncedCount++;
@@ -348,7 +489,97 @@
     }
   }
 
-  function sendWithHardTimeout(payload, timeoutMs = 6800) {
+  // Пассивный автоподхват позиций на общих (нефильтрованных) страницах чартов Glitchwave (/charts/...)
+  function scanGlitchwaveChartsPageIfUnfiltered() {
+    if (!host.endsWith('glitchwave.com')) return;
+    if (!/^\/charts(?:\/|$)/i.test(location.pathname)) return;
+
+    const fullPathAndQuery = location.pathname + location.search;
+    // Пропускаем любые фильтрованные чарты по жанрам, платформам или дескрипторам
+    if (/\/(?:g|p|d|ge|pl|de|t|l|s):/i.test(fullPathAndQuery)) return;
+    if (/[?&](?:g|genres?|p|platforms?|d|descriptors?|tags?)=/i.test(location.search)) return;
+
+    let isAllTimeChart = false;
+    let chartYear = null;
+
+    if (/^\/charts\/?$/i.test(location.pathname) || /^\/charts\/(?:top\/game\/|game\/)?all-time(?:\/\d+)?\/?$/i.test(location.pathname)) {
+      const qYear = new URLSearchParams(location.search).get('year') || new URLSearchParams(location.search).get('y');
+      if (qYear && /^(19[7-9]\d|20[0-3]\d)$/.test(qYear)) chartYear = qYear;
+      else if (!location.search || /^\?(?:page=\d+)$/i.test(location.search)) isAllTimeChart = true;
+    } else {
+      const ym = location.pathname.match(/^\/charts\/(?:top\/game\/|game\/)?(19[7-9]\d|20[0-3]\d)(?:\/\d+)?\/?$/i);
+      if (ym) chartYear = ym[1];
+    }
+
+    if (!isAllTimeChart && !chartYear) return;
+
+    const sig = `${location.pathname}${location.search}`;
+    if (lastSyncedGwChartSig === sig) return;
+
+    const gameLinks = document.querySelectorAll('a[href*="/game/"]');
+    if (!gameLinks.length) return;
+
+    let synced = 0;
+    const seenSlugs = new Set();
+
+    for (const a of gameLinks) {
+      const href = a.getAttribute('href') || '';
+      const sm = href.match(/\/game\/([a-z0-9-]+)\/?$/i);
+      if (!sm || seenSlugs.has(sm[1])) continue;
+      const gTitle = cleanGameTitle(a.textContent || '');
+      if (!gTitle || gTitle.length < 2) continue;
+
+      let row = a.parentElement;
+      for (let i = 0; i < 6 && row && row !== document.body; i++) {
+        if (row.matches?.('.chart_item, .page_charts_section_charts_item, tr, li, article') ||
+            row.querySelector?.('[class*="rank"], [class*="pos"], .chart_pos')) {
+          break;
+        }
+        row = row.parentElement;
+      }
+      if (!row || row === document.body) continue;
+
+      const rankNode = row.querySelector('[class*="rank"], [class*="pos"], .chart_pos');
+      const rankRaw = rankNode ? rankNode.textContent : (row.innerText || '').trim().split(/\s+/)[0];
+      const rankToken = normalizeRankToken(rankRaw);
+      if (!rankToken) continue;
+
+      seenSlugs.add(sm[1]);
+      const payload = {
+        status: 'ok',
+        url: `https://glitchwave.com/game/${sm[1]}/`
+      };
+      if (isAllTimeChart) {
+        payload.overallRank = rankToken;
+        payload.overallChartUrl = location.href;
+      } else if (chartYear) {
+        payload.yearRank = rankToken;
+        payload.rankYear = chartYear;
+        payload.yearChartUrl = location.href;
+      }
+
+      const rowText = (row.innerText || '').replace(/\s+/g, ' ');
+      const scMatch = rowText.match(/\b([0-4]\.\d{2}|5\.00)\b/);
+      const ctMatch = rowText.match(/\b([\d,]+)\s*ratings?\b/i);
+      if (scMatch) payload.score = scMatch[1];
+      if (ctMatch) payload.count = ctMatch[1];
+
+      saveDomSyncDirect(gTitle, 'glitchwave', payload, sm[1]);
+      synced++;
+      if (synced >= 100) break;
+    }
+
+    if (synced > 0) {
+      lastSyncedGwChartSig = sig;
+      const pill = document.getElementById('gcx-launcher-pill');
+      if (pill) {
+        pill.textContent = `✅ Чарт GW (${isAllTimeChart ? 'All-Time' : chartYear}): синхр. ${synced}`;
+        setTimeout(() => { if (pill) pill.textContent = '🎮 GameCross'; }, 4000);
+      }
+    }
+  }
+
+  function sendWithHardTimeout(payload, timeoutMs = 7800) {
     return new Promise((resolve) => {
       if (!isExtensionAlive()) { resolve({ ok: false }); return; }
       let done = false;
@@ -371,6 +602,7 @@
     let currentPrice = null;
     let positivePercent = null;
     let totalReviews = null;
+    let releaseYear = null;
 
     const box =
       document.querySelector('#game_area_purchase .game_area_purchase_game:not(.demo_above_purchase)') ||
@@ -381,6 +613,10 @@
       const rp = box.querySelector('.game_purchase_price')?.textContent?.trim();
       currentPrice = dp ? (pct ? `${dp} (${pct})` : dp) : (rp || null);
     }
+
+    const relDateText = document.querySelector('.release_date .date')?.textContent || '';
+    const ym = relDateText.match(/\b(19[7-9]\d|20[0-3]\d)\b/);
+    if (ym) releaseYear = Number(ym[1]);
 
     const metaCnt = document.querySelector('#userReviews meta[itemprop="reviewCount"], meta[itemprop="reviewCount"]')?.getAttribute('content');
     if (metaCnt && /^\d+$/.test(metaCnt) && Number(metaCnt) > 0) totalReviews = Number(metaCnt);
@@ -402,10 +638,9 @@
       }
     }
 
-    return { currentPrice, positivePercent, totalReviews, ratingSource: positivePercent != null ? 'Steam' : null };
+    return { currentPrice, positivePercent, totalReviews, releaseYear, ratingSource: positivePercent != null ? 'Steam' : null };
   }
 
-  // Чтение заголовка и часов на странице игры HowLongToBeat (/game/<id>)
   function scrapeLocalHltbGamePage() {
     const docTitleRaw = document.title || '';
     let fromDocTitle = '';
@@ -461,7 +696,6 @@
       if (!m) return null;
 
       const scraped = scrapeLocalHltbGamePage();
-      // Ждем пока React отрисует заголовок игры при SPA-переходе
       if (!scraped.title) return null;
 
       const canonicalUrl = `https://howlongtobeat.com/game/${m[1]}`;
@@ -493,16 +727,27 @@
       const m = location.pathname.match(/^\/game\/([^/]+)/);
       if (!m) return null;
       const titleEl = document.querySelector('.page_object_header .page_title, h1.game_title, h1');
-      const rawTitle = titleEl ? (titleEl.childNodes[0]?.textContent?.trim() || titleEl.textContent.trim()) : (document.title.split(' - ')[0].trim() || m[1].replace(/-/g, ' '));
-      const bodyText = document.body?.innerText || '';
-      const scoreEl = document.querySelector('.avg_rating, .rating_num, [itemprop="ratingValue"]');
-      const countEl = document.querySelector('[itemprop="ratingCount"], .rating_count');
-      const fs = bodyText.match(/([0-5]\.\d{2})\s*\/\s*5\.0/);
-      const fc = bodyText.match(/([\d,]+)\s*ratings?/i);
-      const domOverride = { status: 'ok', score: scoreEl ? scoreEl.textContent.trim() : (fs ? fs[1] : null), count: countEl ? countEl.textContent.trim() : (fc ? fc[1] : null), url: location.href };
-      if (domOverride.score) saveDomSyncDirect(rawTitle, 'glitchwave', domOverride);
+      const rawTitle = titleEl
+        ? (titleEl.childNodes[0]?.textContent?.trim() || titleEl.textContent.trim())
+        : (document.title.split(' - ')[0].trim() || m[1].replace(/-/g, ' '));
+
+      const domOverride = scrapeLocalGlitchwaveDom();
+      if (domOverride.score || domOverride.overallRank || domOverride.yearRank) {
+        saveDomSyncDirect(rawTitle, 'glitchwave', domOverride, m[1]);
+      }
+
       const target = document.querySelector('.page_object_main_info, .game_page_main, main, #content');
-      return { signature: `glitchwave:${m[1]}`, steamAppId: null, title: rawTitle, domOverrideSite: 'glitchwave', domOverride, mountTarget: target || document.body, mountPosition: target ? 'afterbegin' : 'beforeend', forceFloating: !target };
+      return {
+        signature: `glitchwave:${m[1]}`,
+        gwSlug: m[1],
+        steamAppId: null,
+        title: rawTitle,
+        domOverrideSite: 'glitchwave',
+        domOverride,
+        mountTarget: target || document.body,
+        mountPosition: target ? 'afterbegin' : 'beforeend',
+        forceFloating: !target
+      };
     }
 
     if (host.endsWith('backloggd.com')) {
@@ -513,7 +758,7 @@
       const ratingEl = document.querySelector('#game-rating h1, [itemprop="ratingValue"]');
       const cm = (document.querySelector('#game-body, main')?.innerText || '').match(/([\d,.]+[KkMm]?)\s*Ratings?/i);
       const domOverride = { status: 'ok', score: ratingEl && /^[0-5](\.\d{1,2})?$/.test(ratingEl.textContent.trim()) ? ratingEl.textContent.trim() : null, count: cm ? cm[1] : null, url: location.href };
-      if (domOverride.score) saveDomSyncDirect(rawTitle, 'backloggd', domOverride);
+      if (domOverride.score) saveDomSyncDirect(rawTitle, 'backloggd', domOverride, m[1]);
       const target = document.querySelector('#game-body, main .container, .container, main');
       return { signature: `backloggd:${m[1]}`, steamAppId: null, title: rawTitle, domOverrideSite: 'backloggd', domOverride, mountTarget: target || document.body, mountPosition: target ? 'beforebegin' : 'beforeend', forceFloating: !target };
     }
@@ -569,6 +814,8 @@
     const enc = encodeURIComponent(stripEditionSuffix(searchTitle) || searchTitle);
     const slug = slugify(searchTitle) || data.slug;
     const appId = data.steamAppId || data.steam?.appId;
+    const knownYear = data.glitchwave?.rankYear || (data.steam?.releaseYear ? String(data.steam.releaseYear) : null);
+
     return {
       steamStore: appId ? `https://store.steampowered.com/app/${appId}/` : `https://store.steampowered.com/search/?term=${enc}`,
       steamReviews: appId ? `https://store.steampowered.com/app/${appId}/#app_reviews_hash` : `https://store.steampowered.com/search/?term=${enc}`,
@@ -587,6 +834,9 @@
       completionator: `https://completionator.com/Game?name=${enc}`,
       glitchwave: data.glitchwave?.url || (slug ? `https://glitchwave.com/game/${slug}/` : `https://glitchwave.com/search?type=g&q=${enc}`),
       glitchwaveSearch: `https://glitchwave.com/search?type=g&q=${enc}`,
+      glitchwaveAllTimeChart: data.glitchwave?.overallChartUrl || 'https://glitchwave.com/charts/',
+      glitchwaveYearChart: data.glitchwave?.yearChartUrl || (knownYear ? `https://glitchwave.com/charts/top/game/${knownYear}/` : null),
+      knownYear,
       igdb: `https://www.igdb.com/search?type=1&q=${enc}`,
       openCritic: `https://opencritic.com/browse/all?search=${enc}`,
       backloggd: data.backloggd?.url || (slug ? `https://backloggd.com/games/${slug}/` : `https://backloggd.com/search/games/${enc}/`),
@@ -602,6 +852,9 @@
     const L = buildLinks(data);
 
     if (editMode) {
+      const yrRankEditVal = data.glitchwave?.yearRank
+        ? (data.glitchwave.rankYear ? `${data.glitchwave.yearRank} (${data.glitchwave.rankYear})` : data.glitchwave.yearRank)
+        : '';
       grid.innerHTML = `
         <div class="gcx-card"><div class="gcx-card-title">1. Steam / Мин. 2г</div>
           <input class="gcx-edit-field" id="gcx-ed-price" value="${escapeHtml(data.steam?.currentPrice || '')}" placeholder="Текущая цена" />
@@ -615,9 +868,15 @@
           <input class="gcx-edit-field" id="gcx-ed-hltb" value="${escapeHtml(data.hltb?.mainHours || '')}" placeholder="Сюжет / среднее (ч.)" />
           <input class="gcx-edit-field" id="gcx-ed-hltb-extra" value="${escapeHtml(data.hltb?.mainExtraHours || '')}" placeholder="Сюжет + доп. (ч.)" />
         </div>
-        <div class="gcx-card"><div class="gcx-card-title">4. Glitchwave</div>
-          <input class="gcx-edit-field" id="gcx-ed-gw-score" value="${escapeHtml(data.glitchwave?.score || '')}" placeholder="Балл" />
-          <input class="gcx-edit-field" id="gcx-ed-gw-count" value="${escapeHtml(data.glitchwave?.count || '')}" placeholder="Оценок" />
+        <div class="gcx-card"><div class="gcx-card-title">4. Glitchwave & Чарты</div>
+          <div style="display:flex; gap:4px;">
+            <input class="gcx-edit-field" id="gcx-ed-gw-score" value="${escapeHtml(data.glitchwave?.score || '')}" placeholder="Балл (3.85)" />
+            <input class="gcx-edit-field" id="gcx-ed-gw-count" value="${escapeHtml(data.glitchwave?.count || '')}" placeholder="Оценок" />
+          </div>
+          <div style="display:flex; gap:4px;">
+            <input class="gcx-edit-field" id="gcx-ed-gw-allrank" value="${escapeHtml(data.glitchwave?.overallRank || '')}" placeholder="All-Time (#42)" />
+            <input class="gcx-edit-field" id="gcx-ed-gw-yrrank" value="${escapeHtml(yrRankEditVal)}" placeholder="Год (#3 / 2015)" />
+          </div>
         </div>
         <div class="gcx-card"><div class="gcx-card-title">5. Backloggd</div>
           <input class="gcx-edit-field" id="gcx-ed-bg-score" value="${escapeHtml(data.backloggd?.score || '')}" placeholder="Балл" />
@@ -669,10 +928,41 @@
       hltbVal = '<span class="gcx-pending">⏳ Расчет часов...</span>';
     }
 
-    const gwVal = hasVal(data.glitchwave?.score)
-      ? `${escapeHtml(data.glitchwave.score)} / 5.0`
-      : (loading.glitchwave ? '<span class="gcx-pending">⏳ Опрос Glitchwave...</span>' : `<a class="gcx-manual-link" href="${escapeHtml(L.glitchwave)}" target="_blank">Открыть Glitchwave ↗</a>`);
-    const gwMeta = hasVal(data.glitchwave?.score) ? `${escapeHtml(data.glitchwave.count || '—')} оценок` : 'Автоподхват при открытии · IGDB ↓';
+    // 4. Glitchwave: средний балл, оценки + позиции в чартах All-Time и за год выпуска
+    const gwOv = hasVal(data.glitchwave?.overallRank) ? data.glitchwave.overallRank : null;
+    const gwYr = hasVal(data.glitchwave?.yearRank) ? data.glitchwave.yearRank : null;
+    const gwYrNum = data.glitchwave?.rankYear || L.knownYear || '';
+
+    let gwRankBadges = '';
+    if (gwOv) {
+      gwRankBadges += `<a class="gcx-rank-badge" href="${escapeHtml(L.glitchwaveAllTimeChart)}" target="_blank" title="Место в общем чарте Glitchwave за всё время">🏆 ${escapeHtml(gwOv)}</a>`;
+    }
+    if (gwYr) {
+      const yrLabel = gwYrNum ? `${gwYrNum}: ${gwYr}` : `Год: ${gwYr}`;
+      gwRankBadges += `<a class="gcx-rank-badge gcx-rank-year" href="${escapeHtml(L.glitchwaveYearChart || L.glitchwaveAllTimeChart)}" target="_blank" title="Место в чарте Glitchwave за год выпуска">${escapeHtml(yrLabel)}</a>`;
+    }
+
+    let gwVal = '';
+    if (hasVal(data.glitchwave?.score)) {
+      gwVal = `<span class="gcx-gw-row"><span>${escapeHtml(data.glitchwave.score)} / 5.0</span>${gwRankBadges}</span>`;
+    } else if (gwRankBadges) {
+      gwVal = `<span class="gcx-gw-row">${gwRankBadges}</span>`;
+    } else if (loading.glitchwave) {
+      gwVal = '<span class="gcx-pending">⏳ Опрос Glitchwave...</span>';
+    } else {
+      gwVal = `<a class="gcx-manual-link" href="${escapeHtml(L.glitchwave)}" target="_blank">Открыть Glitchwave ↗</a>`;
+    }
+
+    const gwMetaParts = [];
+    if (hasVal(data.glitchwave?.count)) gwMetaParts.push(`${data.glitchwave.count} оценок`);
+    if (gwOv) gwMetaParts.push(`Все время: ${gwOv}`);
+    if (gwYr) gwMetaParts.push(`${gwYrNum || 'Год'}: ${gwYr}`);
+    if (!gwOv && !gwYr && data.glitchwave?.ranksChecked && hasVal(data.glitchwave?.score)) {
+      gwMetaParts.push('вне топ-чарта');
+    }
+    const gwMetaPlain = gwMetaParts.length
+      ? gwMetaParts.join(' · ')
+      : 'Автоподхват балла и чартов при открытии ↓';
 
     const bgVal = hasVal(data.backloggd?.score)
       ? `${escapeHtml(data.backloggd.score)} / 5.0`
@@ -708,7 +998,7 @@
       </div>
       <div class="gcx-card">
         <div class="gcx-card-head"><span>3. HowLongToBeat</span><a href="${escapeHtml(L.hltb)}" target="_blank">HLTB ↗</a></div>
-        <div class="gcx-val">${hltbVal}</div><div class="gcx-meta">${hltbMeta}</div>
+        <div class="gcx-val">${hltbVal}</div><div class="gcx-meta" title="${escapeHtml(hltbMeta)}">${hltbMeta}</div>
         <div class="gcx-alt-row">
           <a class="gcx-pill" href="${escapeHtml(L.hltbSearch)}" target="_blank">Поиск HLTB ↗</a>
           <a class="gcx-pill" href="${escapeHtml(L.rawg)}" target="_blank">RAWG ↗</a>
@@ -717,11 +1007,11 @@
       </div>
       <div class="gcx-card">
         <div class="gcx-card-head"><span>4. Glitchwave</span><a href="${escapeHtml(L.glitchwave)}" target="_blank">Glitchwave ↗</a></div>
-        <div class="gcx-val">${gwVal}</div><div class="gcx-meta">${gwMeta}</div>
+        <div class="gcx-val">${gwVal}</div><div class="gcx-meta" title="${escapeHtml(gwMetaPlain)}">${escapeHtml(gwMetaPlain)}</div>
         <div class="gcx-alt-row">
-          <a class="gcx-pill" href="${escapeHtml(L.glitchwaveSearch)}" target="_blank">Поиск GW ↗</a>
+          <a class="gcx-pill" href="${escapeHtml(L.glitchwaveAllTimeChart)}" target="_blank" title="Общий чарт Glitchwave за всё время">Чарт All-Time ↗</a>
+          ${L.glitchwaveYearChart && L.knownYear ? `<a class="gcx-pill" href="${escapeHtml(L.glitchwaveYearChart)}" target="_blank" title="Чарт Glitchwave за ${escapeHtml(L.knownYear)} год">Чарт ${escapeHtml(L.knownYear)} ↗</a>` : `<a class="gcx-pill" href="${escapeHtml(L.glitchwaveSearch)}" target="_blank">Поиск GW ↗</a>`}
           <a class="gcx-pill" href="${escapeHtml(L.igdb)}" target="_blank">IGDB ↗</a>
-          <a class="gcx-pill" href="${escapeHtml(L.openCritic)}" target="_blank">OpenCritic ↗</a>
         </div>
       </div>
       <div class="gcx-card">
@@ -744,43 +1034,41 @@
       </div>`;
   }
 
-  // Прямой клиентский фолбэк расчета времени на самой вкладке Steam (same-origin, 0 проблем с CORS/таймаутами)
+  // Клиентский резерв на странице Steam (по полному playtime_forever у положительных полезных обзоров)
   async function fetchClientSideSteamPlaytimeFallback(appId) {
     if (host !== 'store.steampowered.com' || !appId) return null;
     try {
-      const res = await fetch(`/appreviews/${appId}?json=1&language=all&purchase_type=all&filter=recent&num_per_page=40`, {
+      const res = await fetch(`/appreviews/${appId}?json=1&language=all&purchase_type=all&review_type=positive&filter=all&day_range=365&num_per_page=80`, {
         credentials: 'same-origin'
       });
       if (!res.ok) return null;
       const data = await res.json();
       const reviews = Array.isArray(data?.reviews) ? data.reviews : [];
-      const mins = reviews
-        .map((r) => Number(r?.author?.playtime_at_review || r?.author?.playtime_forever || 0))
-        .filter((m) => m >= 10 && m <= 36000)
+      const allMins = reviews
+        .map((r) => Math.max(Number(r?.author?.playtime_forever || 0), Number(r?.author?.playtime_at_review || 0)))
+        .filter((m) => m >= 15 && m <= 60000)
         .sort((a, b) => a - b);
-      if (!mins.length) return null;
+      if (!allMins.length) return null;
 
-      const slice = mins.length >= 6
-        ? mins.slice(Math.floor(mins.length * 0.15), Math.ceil(mins.length * 0.82))
-        : mins;
-      const mid = slice[Math.floor(slice.length / 2)];
+      const overHour = allMins.filter((m) => m >= 60);
+      const sample = overHour.length >= Math.max(3, Math.floor(allMins.length * 0.4)) ? overHour : allMins;
+      const band = sample.length >= 8
+        ? sample.slice(Math.floor(sample.length * 0.25), Math.ceil(sample.length * 0.80))
+        : sample;
+      const mid = band[Math.floor(band.length / 2)];
       const mainH = formatHoursNum(mid / 60);
       if (!mainH) return null;
 
-      const totalMins = reviews
-        .map((r) => Number(r?.author?.playtime_forever || 0))
-        .filter((m) => m >= mid && m <= 60000)
-        .sort((a, b) => a - b);
       let extraH = null;
-      if (totalMins.length >= 3) {
-        const p65 = totalMins[Math.floor(totalMins.length * 0.65)];
-        if (p65 > mid * 1.18) extraH = formatHoursNum(p65 / 60);
+      if (sample.length >= 5) {
+        const p78 = sample[Math.floor(sample.length * 0.78)];
+        if (p78 > mid * 1.2) extraH = formatHoursNum(p78 / 60);
       }
 
       return {
         found: true,
         isApproximate: true,
-        source: `медиана Steam (${mins.length} обз.)`,
+        source: `по прохождениям в Steam (${sample.length} обз.)`,
         mainHours: `~${mainH}`,
         mainExtraHours: extraH ? `~${extraH}` : null,
         completionistHours: null
@@ -832,7 +1120,6 @@
       document.body.appendChild(panel);
     }
 
-    // Если контейнер сайта скрыл виджет по высоте/overflow, автоматически выводим его плавающим окном
     setTimeout(() => {
       if (panel.isConnected && panel.offsetHeight === 0 && panel.style.display !== 'none') {
         panel.classList.add('gcx-floating');
@@ -841,7 +1128,7 @@
     }, 350);
 
     const clean = cleanGameTitle(ctx.title);
-    const slug = slugify(ctx.urlEnglishHint || clean) || slugify(clean);
+    const slug = ctx.gwSlug || slugify(ctx.urlEnglishHint || clean) || slugify(clean);
     let currentData = {
       title: clean || 'Игра',
       slug,
@@ -849,6 +1136,7 @@
       steam: {
         appId: ctx.steamAppId || null,
         resolvedTitle: ctx.urlEnglishHint || null,
+        releaseYear: ctx.localSteam?.releaseYear || null,
         currentPrice: ctx.localSteam?.currentPrice || null,
         twoYearLow: null,
         twoYearLowSource: null,
@@ -860,7 +1148,9 @@
       hltb: ctx.domOverrideSite === 'hltb' && ctx.domOverride?.mainHours
         ? { ...ctx.domOverride }
         : { found: false, url: ctx.hltbId ? `https://howlongtobeat.com/game/${ctx.hltbId}` : undefined },
-      glitchwave: ctx.domOverrideSite === 'glitchwave' && ctx.domOverride?.score ? { ...ctx.domOverride } : { score: null, count: null },
+      glitchwave: ctx.domOverrideSite === 'glitchwave' && ctx.domOverride
+        ? { ...ctx.domOverride }
+        : { score: null, count: null, overallRank: null, yearRank: null, rankYear: null },
       backloggd: ctx.domOverrideSite === 'backloggd' && ctx.domOverride?.score ? { ...ctx.domOverride } : { score: null, count: null }
     };
 
@@ -868,7 +1158,7 @@
       steam: true,
       cloudbase: true,
       hltb: !(ctx.domOverrideSite === 'hltb' && hasVal(ctx.domOverride?.mainHours)),
-      glitchwave: !(ctx.domOverrideSite === 'glitchwave' && hasVal(ctx.domOverride?.score)),
+      glitchwave: !(ctx.domOverrideSite === 'glitchwave' && (hasVal(ctx.domOverride?.score) || hasVal(ctx.domOverride?.overallRank) || hasVal(ctx.domOverride?.yearRank))),
       backloggd: !(ctx.domOverrideSite === 'backloggd' && hasVal(ctx.domOverride?.score))
     };
     let isEditMode = false;
@@ -876,7 +1166,6 @@
 
     renderCards(currentData, loading, false);
 
-    // Если мы находимся на странице игры в HowLongToBeat, дочитываем DOM по мере рендера React
     if (ctx.domOverrideSite === 'hltb') {
       for (const delay of [450, 1100, 2200, 3600]) {
         setTimeout(() => {
@@ -887,6 +1176,22 @@
             currentData = mergeGameData(currentData, { hltb: payload });
             loading.hltb = false;
             saveDomSyncDirect(fresh.title || currentData.title, 'hltb', payload);
+            if (!isEditMode) renderCards(currentData, loading, false);
+            if (isInCatalog) upsertIntoCatalog(true);
+          }
+        }, delay);
+      }
+    }
+
+    if (ctx.domOverrideSite === 'glitchwave') {
+      for (const delay of [600, 1600]) {
+        setTimeout(() => {
+          if (lastMountedSignature !== ctx.signature) return;
+          const freshGw = scrapeLocalGlitchwaveDom();
+          if (freshGw.score || freshGw.overallRank || freshGw.yearRank) {
+            currentData = mergeGameData(currentData, { glitchwave: freshGw });
+            loading.glitchwave = false;
+            saveDomSyncDirect(currentData.title, 'glitchwave', freshGw, ctx.gwSlug);
             if (!isEditMode) renderCards(currentData, loading, false);
             if (isInCatalog) upsertIntoCatalog(true);
           }
@@ -920,6 +1225,8 @@
         currentData.cloudbase.url = L.cloudbase;
         currentData.hltb.url = L.hltb;
         currentData.glitchwave.url = L.glitchwave;
+        if (!currentData.glitchwave.overallChartUrl) currentData.glitchwave.overallChartUrl = L.glitchwaveAllTimeChart;
+        if (!currentData.glitchwave.yearChartUrl && L.glitchwaveYearChart) currentData.glitchwave.yearChartUrl = L.glitchwaveYearChart;
         currentData.backloggd.url = L.backloggd;
 
         const targetKey = currentData.steamAppId ? `steam_${currentData.steamAppId}` : `slug_${currentData.slug}`;
@@ -967,7 +1274,9 @@
           const s = res[`domSync_${sk}`];
           if (s) {
             currentData = mergeGameData(currentData, { glitchwave: s.glitchwave, backloggd: s.backloggd, hltb: s.hltb });
-            if (hasVal(s.glitchwave?.score)) loading.glitchwave = false;
+            if (hasVal(s.glitchwave?.score) && (s.glitchwave?.ranksChecked || s.glitchwave?.overallRank || s.glitchwave?.yearRank)) {
+              loading.glitchwave = false;
+            }
             if (hasVal(s.backloggd?.score)) loading.backloggd = false;
             if (s.hltb?.found && hasVal(s.hltb?.mainHours)) loading.hltb = false;
           }
@@ -997,7 +1306,9 @@
             backloggd: foundSync.backloggd,
             hltb: foundSync.hltb
           });
-          if (hasVal(foundSync.glitchwave?.score)) loading.glitchwave = false;
+          if (hasVal(foundSync.glitchwave?.score) || hasVal(foundSync.glitchwave?.overallRank) || hasVal(foundSync.glitchwave?.yearRank)) {
+            loading.glitchwave = false;
+          }
           if (hasVal(foundSync.backloggd?.score)) loading.backloggd = false;
           if (foundSync.hltb?.found && hasVal(foundSync.hltb?.mainHours)) loading.hltb = false;
           if (!isEditMode) renderCards(currentData, loading, false);
@@ -1017,7 +1328,7 @@
         title: queryTitle,
         steamAppId: currentData.steamAppId,
         forceRefresh
-      }, 7200);
+      }, 7800);
 
       loading[source] = false;
 
@@ -1027,7 +1338,7 @@
           const enSlug = slugify(res.data.resolvedTitle || '');
           currentData = mergeGameData(currentData, {
             steamAppId: res.data.appId || currentData.steamAppId,
-            slug: enSlug || currentData.slug,
+            slug: (!ctx.gwSlug && enSlug) ? enSlug : currentData.slug,
             title: (!hasVal(currentData.title) || currentData.title === 'Игра') ? res.data.resolvedTitle : currentData.title,
             steam: res.data
           });
@@ -1039,7 +1350,6 @@
         }
       }
 
-      // Прямой клиентский резерв времени прохождения на вкладке Steam, если воркер не получил часы
       if (source === 'hltb' && currentData.steamAppId && !hasVal(currentData.hltb?.mainHours)) {
         const localPlaytime = await fetchClientSideSteamPlaytimeFallback(currentData.steamAppId);
         if (localPlaytime) {
@@ -1077,8 +1387,12 @@
       if (ctx.domOverrideSite !== 'hltb' || !hasVal(ctx.domOverride?.mainHours) || force) {
         fetchOne('hltb', force);
       }
-      if (ctx.domOverrideSite !== 'glitchwave' || !hasVal(ctx.domOverride?.score)) fetchOne('glitchwave', force);
-      if (ctx.domOverrideSite !== 'backloggd' || !hasVal(ctx.domOverride?.score)) fetchOne('backloggd', force);
+      if (ctx.domOverrideSite !== 'glitchwave' || (!hasVal(ctx.domOverride?.score) && !hasVal(ctx.domOverride?.overallRank)) || force) {
+        fetchOne('glitchwave', force);
+      }
+      if (ctx.domOverrideSite !== 'backloggd' || !hasVal(ctx.domOverride?.score) || force) {
+        fetchOne('backloggd', force);
+      }
     }
 
     function applyEdits() {
@@ -1107,8 +1421,24 @@
 
       const gwS = document.getElementById('gcx-ed-gw-score')?.value.trim();
       const gwC = document.getElementById('gcx-ed-gw-count')?.value.trim();
+      const gwAll = document.getElementById('gcx-ed-gw-allrank')?.value.trim();
+      const gwYrRaw = document.getElementById('gcx-ed-gw-yrrank')?.value.trim();
       if (hasVal(gwS)) { currentData.glitchwave.score = gwS; currentData.glitchwave.status = 'ok'; }
       if (hasVal(gwC)) currentData.glitchwave.count = gwC;
+      if (gwAll !== undefined) {
+        currentData.glitchwave.overallRank = gwAll ? (normalizeRankToken(gwAll) || gwAll) : null;
+      }
+      if (gwYrRaw !== undefined) {
+        if (!gwYrRaw) {
+          currentData.glitchwave.yearRank = null;
+        } else {
+          const ym = gwYrRaw.match(/\b(19[7-9]\d|20[0-3]\d)\b/);
+          const cleanedWithoutYear = ym ? gwYrRaw.replace(ym[1], ' ') : gwYrRaw;
+          const rk = normalizeRankToken(cleanedWithoutYear);
+          if (rk) currentData.glitchwave.yearRank = rk;
+          if (ym) currentData.glitchwave.rankYear = ym[1];
+        }
+      }
 
       const bgS = document.getElementById('gcx-ed-bg-score')?.value.trim();
       const bgC = document.getElementById('gcx-ed-bg-count')?.value.trim();
@@ -1166,12 +1496,12 @@
     if (!document.body) return;
     ensureLauncherPill();
     scanHltbSearchCardsIfOnSearch();
+    scanGlitchwaveChartsPageIfUnfiltered();
 
     const ctx = detectSiteContext();
     const existing = document.getElementById('gcx-catalog-panel');
 
     if (!ctx) {
-      // Убираем старую панель при SPA-возврате со страницы игры в поиск HLTB, если она не открыта вручную
       if (existing && lastMountedSignature && !String(lastMountedSignature).startsWith('manual:')) {
         existing.remove();
         lastMountedSignature = null;
